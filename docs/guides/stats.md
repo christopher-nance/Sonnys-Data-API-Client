@@ -160,7 +160,7 @@ print(f"Free washes: {result.free_wash_count}")
 | `total` | `int` | Total wash count (member + retail + plan sale washes) |
 | `member_wash_count` | `int` | Membership redemption washes |
 | `retail_wash_count` | `int` | Non-member, non-plan-sale washes (only `type=wash` transactions) |
-| `eligible_wash_count` | `int` | Derived: `total - member - free`. Denominator for conversion rate |
+| `eligible_wash_count` | `int` | Derived: `total - member - free`. A wash count; the conversion denominator is `ConversionResult.eligible_washes` |
 | `free_wash_count` | `int` | Washes with `total == 0` (complimentary) |
 
 ### `retail_wash_count(start, end) -> int` ![API](https://img.shields.io/badge/source-API-1976d2)
@@ -223,7 +223,7 @@ Pass `exclude_ecomm=True` to measure **in-lane** conversion only — see
 |-------|------|-------------|
 | `rate` | `float` | Conversion rate as a decimal (e.g. `0.15` = 15%) |
 | `new_memberships` | `int` | Number of genuine new membership sales |
-| `eligible_washes` | `int` | Eligible washes (denominator) |
+| `eligible_washes` | `int` | Denominator: paid retail + plan-sale washes, plus each counted sign-up rung on a ticket with no wash. Every sign-up is in it, so `rate` never exceeds 1.0 |
 
 #### Excluding E-Comm (online) sign-ups
 
@@ -254,10 +254,11 @@ How it works:
   transaction's `salesDeviceName` contains the string `"E-Comm"` (matched
   case-insensitively). Every site's online terminal carries this marker, so the
   same flag works across all sites.
-- **Numerator only.** The flag removes E-Comm sign-ups from the
-  **`new_memberships`** count (the conversion numerator). The denominator —
-  **`eligible_washes`** — is left unchanged, because E-Comm terminals do not
-  perform in-lane car washes and therefore never inflate the wash count.
+- **Both sides.** The flag removes E-Comm sign-ups from the
+  **`new_memberships`** count (the conversion numerator). Because each counted
+  sign-up rung without a wash is also an eligible customer, an excluded E-Comm
+  sign-up is left out of **`eligible_washes`** too. E-Comm terminals perform no
+  in-lane car washes, so nothing else in the denominator moves.
 - **No extra API calls.** The device name is read from the transaction detail
   record that `conversion_rate()` already fetches to verify each plan sale, so
   enabling the flag does not add any requests.
