@@ -34,9 +34,11 @@ class WashResult(SonnysModel):
       unknown non-negative transaction types.
     - **free_wash_count**: Washes with ``total == 0``.
     - **eligible_wash_count**: Derived as
-      ``total - member_wash_count - free_wash_count``.  Used as the
-      denominator in conversion rate calculations.  Includes plan sale
-      washes and positive-total unknown types.
+      ``total - member_wash_count - free_wash_count``.  Includes plan sale
+      washes and positive-total unknown types.  This is a wash count, not
+      the conversion denominator: use
+      :attr:`ConversionResult.eligible_washes`, which also holds sign-ups
+      rung on a ticket without a wash.
 
     The ``total`` field is ``member + retail + plan_sale_washes``.
     Negative-total transactions (refunds) are excluded entirely.
@@ -57,8 +59,11 @@ class ConversionResult(SonnysModel):
     ``new_memberships / eligible_washes``.
 
     A rate of ``0.15`` means 15 % of eligible washes resulted in a
-    new membership sale.  When there are zero eligible washes the rate
-    is ``0.0`` (division-by-zero safe).
+    new membership sale.  ``eligible_washes`` is the paid retail and
+    plan-sale washes plus every counted sign-up whose sale ticket carried
+    no wash, so each sign-up is in the denominator and the rate is never
+    above ``1.0``.  When there are zero eligible washes the rate is
+    ``0.0`` (division-by-zero safe).
     """
 
     rate: float

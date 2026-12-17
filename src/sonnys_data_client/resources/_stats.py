@@ -317,6 +317,34 @@ class StatsResource(BaseResource):
             genuine_ids.add(txn.trans_id)
         return genuine_ids
 
+    @staticmethod
+    def _conversion(
+        eligible_wash_count: int,
+        sale_ids: set[str],
+        wash_ids: set[str],
+    ) -> ConversionResult:
+        """Build the conversion KPI so that every counted sign-up is eligible.
+
+        ``eligible_wash_count`` (paid retail washes + plan-sale washes) only
+        holds a sign-up when the plan sale was rung on a ticket that also
+        carries a wash.  Cashiers often ring the membership on its own
+        ticket and send the car through on a separate member-redemption
+        ticket; that redemption is a member wash, so the sign-up landed in
+        the numerator but never the denominator, and a day with few paid
+        retail washes could read well over 100 %.  Each counted sign-up
+        whose sale ticket is not a wash is therefore added to the
+        denominator.  A sign-up whose ticket *is* a wash is already in
+        ``eligible_wash_count`` and is not counted twice, so the rate
+        never exceeds 1.0.
+        """
+        eligible = eligible_wash_count + len(sale_ids - wash_ids)
+        new_memberships = len(sale_ids)
+        return ConversionResult(
+            rate=new_memberships / eligible if eligible > 0 else 0.0,
+            new_memberships=new_memberships,
+            eligible_washes=eligible,
+        )
+
     def retail_wash_count(
         self,
         start: str | datetime,
@@ -536,7 +564,14 @@ class StatsResource(BaseResource):
             for t in self._fetch_transactions_by_type(start, end, "wash")
         }
         v2_transactions = self._fetch_transactions_v2(start, end)
+        return self._classify_washes(v2_transactions, wash_ids)
 
+    @staticmethod
+    def _classify_washes(
+        v2_transactions: list[TransactionV2ListItem],
+        wash_ids: set[str],
+    ) -> WashResult:
+        """Classify a range's transactions into a :class:`WashResult`."""
         member_wash_count = 0
         retail_wash_count = 0
         free_wash_count = 0
@@ -579,11 +614,12 @@ class StatsResource(BaseResource):
         into membership sign-ups.  The rate is computed as
         ``new_memberships / eligible_washes``.
 
-        Eligible washes are derived from the total wash count:
-        ``total_washes - member_washes - free_washes``.  This includes
-        paid retail washes (``total > 0``) and plan sale washes.  When
-        there are zero eligible washes the rate is ``0.0``
-        (division-by-zero safe).
+        Eligible washes are paid retail washes (``total > 0``), plan sale
+        washes, and every counted sign-up whose sale ticket carries no
+        wash (the car went through on a separate member-redemption
+        ticket).  Each counted sign-up is thus in the denominator exactly
+        once, so the rate is never above ``1.0``.  When there are zero
+        eligible washes the rate is ``0.0`` (division-by-zero safe).
 
         Args:
             start: Range start as an ISO-8601 string (e.g. ``"2026-01-01"``)
@@ -594,9 +630,9 @@ class StatsResource(BaseResource):
                 membership sales from the numerator.  These are sign-ups
                 whose ``salesDeviceName`` contains ``"E-Comm"`` — online
                 purchases that are not the result of in-lane conversion.
-                The denominator (eligible washes) is unchanged, since
-                E-Comm terminals do not perform in-lane car washes.
-                Defaults to ``False``.  Adds no extra API calls.
+                An excluded sign-up is also not added to the denominator,
+                since it is not an in-lane customer.  Defaults to
+                ``False``.  Adds no extra API calls.
 
         Returns:
             A :class:`~sonnys_data_client.types.ConversionResult` containing
@@ -618,21 +654,16 @@ class StatsResource(BaseResource):
                 "2026-01-01", "2026-01-31", exclude_ecomm=True
             )
         """
-        washes = self.total_washes(start, end)
+        wash_ids = {
+            t.trans_id
+            for t in self._fetch_transactions_by_type(start, end, "wash")
+        }
         v2_transactions = self._fetch_transactions_v2(start, end)
+        washes = self._classify_washes(v2_transactions, wash_ids)
         genuine_ids = self._genuine_plan_sale_ids(
             v2_transactions, exclude_ecomm=exclude_ecomm
         )
-        new_memberships = len(genuine_ids)
-        eligible_washes = washes.eligible_wash_count
-
-        rate = new_memberships / eligible_washes if eligible_washes > 0 else 0.0
-
-        return ConversionResult(
-            rate=rate,
-            new_memberships=new_memberships,
-            eligible_washes=eligible_washes,
-        )
+        return self._conversion(washes.eligible_wash_count, genuine_ids, wash_ids)
 
     def total_labor_cost(
         self,
@@ -890,17 +921,9 @@ class StatsResource(BaseResource):
         )
 
         # --- 5. ConversionResult ---
-        rate = (
-            new_memberships / eligible_wash_count
-            if eligible_wash_count > 0
-            else 0.0
-        )
-
-        conversion = ConversionResult(
-            rate=rate,
-            new_memberships=new_memberships,
-            eligible_washes=eligible_wash_count,
-        )
+        # Its eligible_washes also holds sign-ups rung without a wash on the
+        # sale ticket, so it can exceed washes.eligible_wash_count.
+        conversion = self._conversion(eligible_wash_count, genuine_sale_ids, wash_ids)
 
         # --- 6. LaborCostResult (single-pass over clock entries) ---
         # Left as None when labor was skipped, rather than a zeroed result: a

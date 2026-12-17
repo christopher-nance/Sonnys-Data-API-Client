@@ -3,9 +3,9 @@
 E-Comm (online) terminals across every site carry the ``"E-Comm"`` marker
 in their ``salesDeviceName``.  When ``exclude_ecomm=True`` is passed to
 ``new_memberships_sold()``, ``conversion_rate()``, or ``report()``, online
-membership sign-ups are dropped from the numerator (new memberships).  The
-denominator (eligible washes) is intentionally unaffected, since E-Comm
-terminals do not perform in-lane car washes.
+membership sign-ups are dropped from the numerator (new memberships).  An
+excluded sign-up is not added to the denominator either: it is not an
+in-lane customer.
 
 The device name is read from the transaction *detail* record that
 ``_genuine_plan_sale_ids`` already fetches to verify each sale, so the
@@ -175,11 +175,19 @@ class TestConversionRateExcludeEcomm:
             free_wash_count=0,
         )
 
-    def test_numerator_shrinks_denominator_unchanged(self) -> None:
-        stats = _make_stats()
-        stats.total_washes = MagicMock(return_value=self._wash_result(100))
-        v2 = [_v2_plan_sale("100:1"), _v2_plan_sale("200:1")]
+    def _stub(self, stats: StatsResource, eligible: int, v2, wash_ids) -> None:
+        stats._classify_washes = MagicMock(return_value=self._wash_result(eligible))
         stats._fetch_transactions_v2 = MagicMock(return_value=v2)
+        stats._fetch_transactions_by_type = MagicMock(
+            return_value=[SimpleNamespace(trans_id=t) for t in wash_ids]
+        )
+
+    def test_numerator_shrinks_with_flag(self) -> None:
+        # Both sales were rung with a wash, so they are already among the
+        # 100 eligible washes and the denominator does not move.
+        stats = _make_stats()
+        v2 = [_v2_plan_sale("100:1"), _v2_plan_sale("200:1")]
+        self._stub(stats, 100, v2, {"100:1", "200:1"})
         _wire_details(
             stats,
             {
@@ -197,14 +205,30 @@ class TestConversionRateExcludeEcomm:
             "2026-01-01", "2026-01-31", exclude_ecomm=True
         )
         assert in_lane.new_memberships == 1
-        # Denominator is unchanged — E-Comm does not affect eligible washes.
         assert in_lane.eligible_washes == 100
         assert in_lane.rate == pytest.approx(0.01)
 
+    def test_excluded_ecomm_signup_not_added_to_denominator(self) -> None:
+        # The online sign-up has no wash on its ticket. Counted, it joins the
+        # denominator; excluded, it is in neither side.
+        stats = _make_stats()
+        v2 = [_v2_plan_sale("100:1")]
+        self._stub(stats, 10, v2, set())
+        _wire_details(
+            stats, {"100:1": _detail(is_recurring_sale=True, device="E-Comm 1")}
+        )
+
+        full = stats.conversion_rate("2026-01-01", "2026-01-31")
+        assert (full.new_memberships, full.eligible_washes) == (1, 11)
+
+        in_lane = stats.conversion_rate(
+            "2026-01-01", "2026-01-31", exclude_ecomm=True
+        )
+        assert (in_lane.new_memberships, in_lane.eligible_washes) == (0, 10)
+
     def test_zero_eligible_is_division_safe(self) -> None:
         stats = _make_stats()
-        stats.total_washes = MagicMock(return_value=self._wash_result(0))
-        stats._fetch_transactions_v2 = MagicMock(return_value=[_v2_plan_sale("100:1")])
+        self._stub(stats, 0, [_v2_plan_sale("100:1")], set())
         _wire_details(
             stats, {"100:1": _detail(is_recurring_sale=True, device="E-Comm 1")}
         )

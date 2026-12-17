@@ -2,6 +2,30 @@
 
 All notable changes to `sonnys-data-client` are documented in this file.
 
+## 1.9.0
+
+### Fixed
+
+- **Conversion rate can no longer exceed 100 %.** A sign-up is often rung
+  as a membership-only ticket (no wash item), with the car sent through on
+  a separate member-redemption ticket. That redemption is a member wash, so
+  the sign-up was counted in `new_memberships` but never in the eligible-wash
+  denominator. On a day with few paid retail washes the rate read well over
+  100 % (WashU Burbank T1, 2026-12-17: 4 sign-ups over 3 paid retail washes,
+  133 %). `report()` and `conversion_rate()` now add every counted sign-up
+  whose sale ticket carries no wash to `ConversionResult.eligible_washes`.
+  A sign-up rung together with a wash was already in the denominator and is
+  not counted twice. Upgrades/switches and, with `exclude_ecomm=True`,
+  E-Comm sign-ups are left out of both sides.
+
+### Changed
+
+- `ConversionResult.eligible_washes` can now be larger than
+  `WashResult.eligible_wash_count`, which is unchanged and remains a wash
+  count. Callers pooling conversion across sites should sum
+  `conversion.eligible_washes`, not `washes.eligible_wash_count`.
+- `conversion_rate()` now fetches the transaction list once instead of twice.
+
 ## 1.8.1
 
 ### Fixed
